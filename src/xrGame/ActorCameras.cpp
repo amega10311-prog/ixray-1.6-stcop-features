@@ -19,6 +19,7 @@
 #include "EffectorShot.h"
 #include "PHMovementControl.h"
 #include "ik/IKLimbsController.h"
+#include "player_hud.h"
 
 #ifdef DEBUG
 #	include "PHDebug.h"
@@ -564,6 +565,44 @@ void CActor::cam_Update(float dt, float fFOV)
 		dbg_draw_viewport(Cameras(), Device.fViewportNear);
 	}
 #endif
+
+	if (cam_active == eacFirstEye && g_player_hud)
+	{
+		CCameraFirstEye* fe_cam = smart_cast<CCameraFirstEye*>(cam_Active());
+		if (fe_cam && fe_cam->IsBoneAnmEnabled())
+		{
+			Fmatrix cam_delta;
+			Fvector world_shift;
+
+			if (g_player_hud->GetCameraBoneDelta(fe_cam->GetAnmBoneName(), cam_delta, world_shift))
+			{
+				fe_cam->vPosition.add(world_shift);
+
+				Fquaternion qDelta = Fquaternion().set(cam_delta).normalize();
+				if (0.0f > qDelta.w)
+				{
+					qDelta.x = -qDelta.x;
+					qDelta.y = -qDelta.y;
+					qDelta.z = -qDelta.z;
+					qDelta.w = -qDelta.w;
+				}
+
+				Fquaternion qScaled;
+				qScaled.slerp(Fquaternion().identity(), qDelta, 0.5f);
+
+				Fmatrix m_cam_basis = Fidentity;
+				m_cam_basis.i.crossproduct(fe_cam->vNormal, fe_cam->vDirection).normalize();
+				m_cam_basis.j.set(fe_cam->vNormal);
+				m_cam_basis.k.set(fe_cam->vDirection);
+
+				const Fmatrix m_rot_local = Fmatrix().rotation(qScaled);
+				const Fmatrix m_res       = Fmatrix().mul_43(m_cam_basis, m_rot_local);
+
+				fe_cam->vNormal.set(m_res.j).normalize();
+				fe_cam->vDirection.set(m_res.k).normalize();
+			}
+		}
+	}
 
 	Cameras().UpdateFromCamera(cam_active==eacLookAt ? cameras[eacLookAt] : cameras[eacFirstEye]);
 	UpdateLensFOV(pItem ? pItem->cast_weapon() : nullptr, Cameras().Fov());

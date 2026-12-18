@@ -638,6 +638,18 @@ enum EBoneCallbackParam
 	r_finger02,
 };
 
+struct hud_twist_bone
+{
+	u16 owner_id = BI_NONE;
+	u16 target_id = BI_NONE;
+	u16 parent_id = BI_NONE;
+	float influence = 0.75f;
+	float side_sign = -1.0f;
+
+	Fmatrix m_target_rest_inv = Fidentity;
+	Fmatrix m_owner_m2b = Fidentity;
+};
+
 class player_hud
 {
 public: 
@@ -703,6 +715,7 @@ public:
 	void StopBlendAnm(const shared_str& name, bool bForce = false);
 	void StopAllBlendAnms(bool bForce);
 	bool IsBlendAnmActive(const shared_str& name);
+	bool GetCameraBoneDelta(const shared_str& bone_name, Fmatrix& out_delta, Fvector& out_world_shift) const;
 
 private:
 	void			update_inertion		(Fmatrix& trans);
@@ -728,6 +741,12 @@ private:
 	int									item_idx_priority;
 	void  LeftArmCallback(CBoneInstance* B);
 	static void FingerCallback(CBoneInstance* B);
+	xr_vector<hud_twist_bone> m_twist_bones;
+
+	IKinematics* GetActiveKinematics() const;
+	void InitTwistBones(IKinematics* K, const shared_str& hud_sect);
+	void UpdateTwistBones(IKinematics* K);
+
 public:
 	xr_map<EBoneCallbackParam, BoneCallbackParams*> m_bone_callback_params; // bonename,params
 

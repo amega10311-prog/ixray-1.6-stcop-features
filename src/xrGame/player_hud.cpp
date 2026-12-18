@@ -1748,6 +1748,8 @@ void player_hud::load(const shared_str& player_hud_sect)
 			}
 		}
 
+		InitTwistBones(m_model->dcast_PKinematics(), player_hud_sect);
+
 		if (!b_reload) {
 			m_model->PlayCycle("hand_idle_doun");
 		}
@@ -1815,8 +1817,11 @@ void player_hud::render_hud()
 	{
 		if (m_model || animatorPlaying)
 		{
+			m_model->dcast_PKinematics()->CalculateBones_Invalidate();
+			m_model->dcast_PKinematics()->CalculateBones(true);
+			UpdateTwistBones(m_model->dcast_PKinematics());
 			::Render->set_Transform(&m_transform);
-			::Render->add_Visual(m_model->dcast_RenderVisual(), true);
+			::Render->add_Visual(m_model->dcast_RenderVisual(), false);
 		}
 
 		if (m_watches_model)
@@ -2148,6 +2153,7 @@ void player_hud::update(const Fmatrix& cam_trans)
 		m_model->UpdateTracks();
 		m_model->dcast_PKinematics()->CalculateBones_Invalidate();
 		m_model->dcast_PKinematics()->CalculateBones(true);
+		UpdateTwistBones(m_model->dcast_PKinematics());
 	}
 
 	{
@@ -3292,4 +3298,173 @@ void player_hud::FingerCallback(CBoneInstance* B)
 	rotation.setHPB(Angles.y, -Angles.x, Angles.z);
 
 	B->mTransform.mulB_43(rotation);
+}
+
+IKinematics* player_hud::GetActiveKinematics() const
+{
+	if (m_attached_items[0] && m_attached_items[0]->m_model_combined && m_attached_items[0]->m_model)
+		return m_attached_items[0]->m_model;
+
+	if (m_model && (m_attached_items[0] || m_attached_items[1] || (m_animator_item && m_animator_item->IsPlaying)))
+		return m_model->dcast_PKinematics();
+
+	return nullptr;
+}
+
+void player_hud::InitTwistBones(IKinematics* K, const shared_str& hud_sect)
+{
+	m_twist_bones.clear();
+	if (!K || !hud_sect.size() || !pSettings->section_exist(hud_sect))
+		return;
+
+	auto ParseChain = [&](LPCSTR param_name, float side_sign)
+	{
+		LPCSTR line = nullptr;
+		if (pSettings->line_exist(hud_sect, param_name))
+			line = pSettings->r_string(hud_sect, param_name);
+		else if (hud_sect != "actor_hud" && pSettings->line_exist("actor_hud", param_name))
+			line = pSettings->r_string("actor_hud", param_name);
+
+		const u32 count = line ? _GetItemCount(line) : 0;
+		if (2 > count)
+			return;
+
+		string128 owner_name, target_name;
+		_GetItem(line, 0, owner_name);
+		_GetItem(line, 1, target_name);
+		_Trim(owner_name);
+		_Trim(target_name);
+
+		const u16 owner_id  = K->LL_BoneID(owner_name);
+		const u16 target_id = K->LL_BoneID(target_name);
+		const u16 parent_id = (target_id != BI_NONE) ? K->LL_GetData(target_id).GetParentID() : BI_NONE;
+
+		if (owner_id == BI_NONE || target_id == BI_NONE || parent_id == BI_NONE)
+			return;
+
+		hud_twist_bone tb;
+		tb.owner_id  = owner_id;
+		tb.target_id = target_id;
+		tb.parent_id = parent_id;
+		tb.side_sign = side_sign;
+
+		if (count >= 3)
+		{
+			string32 weight_str;
+			_GetItem(line, 2, weight_str);
+			_Trim(weight_str);
+			tb.influence = std::clamp(static_cast<float>(atof(weight_str)), 0.0f, 1.0f);
+		}
+
+		const Fmatrix mTargetBind    = Fmatrix().invert(K->LL_GetData(target_id).m2b_transform);
+		const Fmatrix mParentBindInv = K->LL_GetData(parent_id).m2b_transform;
+
+		tb.m_target_rest_inv.invert(Fmatrix().mul_43(mParentBindInv, mTargetBind));
+		tb.m_owner_m2b = K->LL_GetData(owner_id).m2b_transform;
+
+		m_twist_bones.push_back(tb);
+	};
+
+	ParseChain("twist_chain_r",  1.0f);
+	ParseChain("twist_chain_l", -1.0f);
+}
+
+void player_hud::UpdateTwistBones(IKinematics* K)
+{
+	if (!K || m_twist_bones.empty())
+		return;
+
+	const float maxLimit = deg2rad(120.0f);
+
+	for (const auto& tb : m_twist_bones)
+	{
+		if (fsimilar(tb.influence, 0.0f))
+			continue;
+
+		const Fmatrix mParentInv   = Fmatrix().invert(K->LL_GetTransform(tb.parent_id));
+		const Fmatrix mTargetLocal = Fmatrix().mul_43(mParentInv, K->LL_GetTransform(tb.target_id));
+		const Fmatrix mAnimLocal   = Fmatrix().mul_43(tb.m_target_rest_inv, mTargetLocal);
+
+		Fquaternion qAnim = Fquaternion().set(mAnimLocal).normalize();
+
+		const float mag = _sqrt(qAnim.x * qAnim.x + qAnim.w * qAnim.w);
+		float angle = 0.0f;
+
+		if (mag > EPS_S)
+		{
+			float qx = qAnim.x / mag;
+			float qw = qAnim.w / mag;
+			if (0.0f > qw)
+			{
+				qx = -qx;
+				qw = -qw;
+			}
+			angle = 2.0f * atan2f(qx, qw);
+		}
+
+		const float smoothAngle = tanhf(angle / maxLimit) * maxLimit;
+		const Fmatrix mAddRotX  = Fmatrix().rotateX(smoothAngle * tb.influence * tb.side_sign);
+
+		CBoneInstance& BI      = K->LL_GetBoneInstance(tb.owner_id);
+		const Fvector savedPos = BI.mTransform.c;
+
+		BI.mTransform.mulB_43(mAddRotX);
+		BI.mTransform.c = savedPos;
+
+		BI.mRenderTransform.mul_43(BI.mTransform, tb.m_owner_m2b);
+	}
+}
+
+bool player_hud::GetCameraBoneDelta(const shared_str& bone_name, Fmatrix& out_delta, Fvector& out_world_shift) const
+{
+	out_delta.identity();
+	out_world_shift.set(0.0f, 0.0f, 0.0f);
+
+	IKinematics* K = GetActiveKinematics();
+	if (!K || !bone_name.size())
+		return false;
+
+	u16 bone_id = BI_NONE;
+	const u32 count = _GetItemCount(bone_name.c_str());
+	string128 item_name;
+
+	for (u32 i = 0; count > i; ++i)
+	{
+		_GetItem(bone_name.c_str(), i, item_name);
+		_Trim(item_name);
+
+		bone_id = K->LL_BoneID(item_name);
+		if (bone_id != BI_NONE)
+			break;
+	}
+
+	if (bone_id == BI_NONE)
+		return false;
+
+	const Fmatrix& mBone = K->LL_GetTransform(bone_id);
+	const Fmatrix& m2b   = K->LL_GetData(bone_id).m2b_transform;
+
+	out_delta.mul_43(m2b, mBone);
+
+	const u16 parent_id = K->LL_GetData(bone_id).GetParentID();
+	if (parent_id != BI_NONE)
+	{
+		const Fmatrix& mParent = K->LL_GetTransform(parent_id);
+
+		const Fmatrix mParentInv = Fmatrix().invert(mParent);
+		const Fmatrix mCurrLocal = Fmatrix().mul_43(mParentInv, mBone);
+
+		const Fmatrix mBoneBind      = Fmatrix().invert(m2b);
+		const Fmatrix mParentBindInv = K->LL_GetData(parent_id).m2b_transform;
+		const Fmatrix mRestLocal     = Fmatrix().mul_43(mParentBindInv, mBoneBind);
+
+		Fvector local_shift;
+		local_shift.sub(mCurrLocal.c, mRestLocal.c);
+		local_shift.mul(0.5f);
+
+		const Fmatrix mParentWorld = Fmatrix().mul_43(m_transform, mParent);
+		mParentWorld.transform_dir(out_world_shift, local_shift);
+	}
+
+	return true;
 }

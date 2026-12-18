@@ -17,6 +17,8 @@ void CCameraFirstEye::Load(const char* section)
 {
 	inherited::Load		(section);
 	style				= csFirstEye;
+	m_bBoneAnmEnable	= READ_IF_EXISTS(pSettings, r_bool, section, "cam_bone_anm_enable", false);
+	m_sAnmBoneName		= READ_IF_EXISTS(pSettings, r_string, section, "cam_anm_bone", "tag_camera");
 }
 
 void CCameraFirstEye::save(NET_Packet& packet) 
