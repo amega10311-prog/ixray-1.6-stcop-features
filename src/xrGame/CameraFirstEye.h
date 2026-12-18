@@ -19,10 +19,17 @@ public:
 	virtual float	GetWorldYaw		( )	{ return -yaw;	};
 	virtual float	GetWorldPitch	( )	{ return pitch; };
 
+	bool				IsBoneAnmEnabled	( ) const { return m_bBoneAnmEnable; }
+	const shared_str&	GetAnmBoneName		( ) const { return m_sAnmBoneName; }
+
 
 
 			void save(NET_Packet& output_packet) override;
 			void load(IReader& input_packet) override;
+
+protected:
+	bool			m_bBoneAnmEnable = false;
+	shared_str		m_sAnmBoneName;
 };
 
 #endif // __CAMERALOOK_H__
